@@ -14,8 +14,8 @@ android {
         applicationId = "com.juxi.cardkeeper"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     // 正式签名信息放在仓库外的 signing.properties（见 README「签名」一节），

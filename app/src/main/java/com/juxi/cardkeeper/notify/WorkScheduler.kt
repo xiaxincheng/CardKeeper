@@ -43,20 +43,7 @@ object WorkScheduler {
         )
     }
 
-    /** 手动刷新：先同步邮件，完成后立即检查一遍提醒 */
-    fun syncAndRemind(context: Context) {
-        val wm = WorkManager.getInstance(context)
-        val sync = OneTimeWorkRequestBuilder<MailSyncWorker>()
-            .setConstraints(
-                Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-            )
-            .build()
-        val remind = OneTimeWorkRequestBuilder<ReminderWorker>().build()
-        wm.beginUniqueWork("manual_refresh", ExistingWorkPolicy.REPLACE, sync)
-            .then(remind)
-            .enqueue()
-    }
-
+    /** 手动同步不再走这里（见 MailSync.runOnce，App 在前台直接执行）；这里只负责马上补一次提醒 */
     fun remindNow(context: Context) {
         WorkManager.getInstance(context).enqueueUniqueWork(
             "remind_now", ExistingWorkPolicy.REPLACE,

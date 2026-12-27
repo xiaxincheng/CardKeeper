@@ -105,8 +105,9 @@ object BillParser {
     private val tailMaskedBeforeRegex = Regex("(\\d{4})[\\s\\-]*[*xX＊]{2,}")
 
     // “尊敬的张伟先生 / 王芳小姐 / 持卡人张伟，” → 姓名；排除“尊敬的客户”这类无姓名称呼
+    // 中信会打码成“夏*成”：允许星号占位，由 HolderNames.unmask 用已知持卡人还原
     private val holderRegex =
-        Regex("(?:尊敬的|亲爱的|持卡人[：:]?)\\s*([\\u4e00-\\u9fa5·]{2,4}?)(?=\\s*(?:先生|女士|小姐|同学|老师|博士|教授|您好|：|，|,))")
+        Regex("(?:尊敬的|亲爱的|持卡人[：:]?)\\s*([\\u4e00-\\u9fa5·*＊]{2,6}?)(?=\\s*(?:先生|女士|小姐|同学|老师|博士|教授|您好|：|，|,))")
     private val HOLDER_BLACKLIST =
         setOf("客户", "用户", "会员", "持卡人", "贵宾", "您", "先生", "女士", "卡友", "阁下", "姓名", "名字", "亲")
 
@@ -161,6 +162,11 @@ object BillParser {
             p.amountMin = minAmountRegex.find(text)?.let { toAmount(it.groupValues[1]) }
         }
         p.creditLimit = limitRegex.find(text)?.let { toAmount(it.groupValues[1]) }
+        // 广发等无欠款月直接写“无欠款”而不是 0.00：按 0 处理，否则会被当成“未识别金额”
+        if (p.amountFull == null && Regex("无欠款").containsMatchIn(text)) {
+            p.amountFull = 0.0
+            if (p.amountMin == null) p.amountMin = 0.0
+        }
         if (p.amountFull == null) p.problems += "未找到应还金额"
         if (p.amountMin == null) p.problems += "未找到最低还款额"
 
@@ -210,11 +216,18 @@ object BillParser {
             ?: tailMaskedAfterRegex.find(text)?.groupValues?.get(1)
             ?: tailMaskedBeforeRegex.find(text)?.groupValues?.get(1)
             ?: tailLenientRegex.find(text)?.groupValues?.get(1)
-        if (p.tail == null) p.problems += "未找到卡号尾号"
 
         p.holder = holderRegex.findAll(text)
             .mapNotNull { m -> m.groupValues[1].takeIf { it !in HOLDER_BLACKLIST } }
             .firstOrNull()
+
+        // 尾号兜底：北京等版式没有掩码卡号，卡号末四位只出现在每笔交易金额后面
+        if (p.tail == null) {
+            val ctxDate = p.billDate ?: p.dueDate ?: base
+            parseTransactions(text, ctxDate).mapNotNull { it.tail }
+                .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key?.let { p.tail = it }
+        }
+        if (p.tail == null) p.problems += "未找到卡号尾号"
     }
 
     /** 诊断用：暴露金额正则的 pattern 和匹配结果 */
@@ -226,12 +239,25 @@ object BillParser {
 
     private fun toAmount(raw: String): Double? = raw.replace(",", "").toDoubleOrNull()
 
-    data class Tx(val date: LocalDate?, val memo: String, val amount: Double)
+    data class Tx(val date: LocalDate?, val memo: String, val amount: Double, val tail: String? = null)
+
+    // 交行等把交易拆成两张表：“还款、退货、费用返还明细”和“消费、取现、其他费用明细”，
+    // 金额都是正数，方向靠表头——不认表头就会把还款记成消费
+    private val debitSectionRegex =
+        Regex("^(?=.*(?:消费|取现|支出|借方|(?i:purchase|charge))).*(?:明细|详情|记录|(?i:items|transactions|detail)).*$")
+    private val creditSectionRegex =
+        Regex("^(?=.*(?:还款|退货|退款|返还|贷方|(?i:repay|refund|credit))).*(?:明细|详情|记录|(?i:items|transactions|detail)).*$")
+    // 表头是独立短行；正文里“【应还款明细】请按…还款交易…”这种长句不算（建行实测踩坑）
+    private val sectionLineShape = Regex("^[\\u4e00-\\u9fa5A-Za-z、，,/\\s]{2,24}$")
+    // 只有币种/账户词的“摘要”不是交易（广发汇总表：最后还款日 → 人民币 → 存款 15.00）
+    private val notMemoRegex =
+        Regex("^(?:(?:人民币|美元|港币|日元|欧元|存款|溢缴款|欠款|余额)(?:[（(]存款[）)])?\\s*)+$")
 
     /**
      * 从账单文本提取交易明细。真实账单（HTML 提取后）每个字段独占一行：
      *   日期 / 日期(记账日) / [尾号] / 摘要… / [CNY] / 金额 / [尾号]
-     * 北京、建行、华夏实测版式均覆盖；负数金额表示还款/退款。
+     * 北京、建行、华夏、交行、兴业实测版式均覆盖；负数金额表示还款/退款——
+     * 银行自己标了负号的照用，没标的（分表版式）按所在表的表头补符号。
      */
     fun parseTransactions(text: String, ctx: LocalDate): List<Tx> {
         val lines = text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
@@ -246,11 +272,21 @@ object BillParser {
         val labelAbort = Regex("应还款|最低还款|账单金额|账户币种|还款日|账单日|额度|Balance|Payment|Currency|Dispute|Statement")
         val out = mutableListOf<Tx>()
         fun isDate(s: String) = dateFull.matches(s) || dateShort.matches(s)
+        var creditSection = false
         var i = 0
         while (i < lines.size) {
             val mf = dateFull.find(lines[i])
             val ms = if (mf == null) dateShort.find(lines[i]) else null
-            if (mf == null && ms == null) { i++; continue }
+            if (mf == null && ms == null) {
+                // 非日期行：只关心它是不是分表表头
+                val headerCandidate = lines[i]
+                if (sectionLineShape.matches(headerCandidate)) {
+                    if (debitSectionRegex.matches(headerCandidate)) creditSection = false
+                    else if (creditSectionRegex.matches(headerCandidate)) creditSection = true
+                }
+                i++
+                continue
+            }
             var j = i + 1
             if (j < lines.size && isDate(lines[j])) j++                       // 记账日
             if (j < lines.size && tailLine.matches(lines[j])) j++             // 前置尾号（建行）
@@ -273,8 +309,15 @@ object BillParser {
                 memo.append(if (memo.isEmpty()) s else " $s")
                 j++
             }
+            if (memo.isNotEmpty() && notMemoRegex.matches(memo)) invalid = true
             if (!invalid && amount != null && memo.isNotBlank()) {
                 val cleaned = memo.toString().replace(Regex("\\s+\\d{4}$"), "").take(60).trim()
+                // 北京版式：卡号末四位跟在金额后面
+                var tail: String? = null
+                if (j + 1 < lines.size && tailLine.matches(lines[j + 1])) {
+                    tail = lines[j + 1]
+                    j++
+                }
                 val date = when {
                     mf != null -> safeDate(mf.groupValues[1].toInt(), mf.groupValues[2].toInt(), mf.groupValues[3].toInt())
                     ms != null -> {
@@ -283,13 +326,128 @@ object BillParser {
                     }
                     else -> null
                 }
-                out += Tx(date, cleaned, amount)
+                val signed = if (creditSection && amount > 0) -amount else amount
+                out += Tx(date, cleaned, signed, tail)
                 i = j + 1
             } else {
                 i++
             }
         }
         return out
+    }
+
+    /** 账单构成的一行：银行自己的标签 + 金额（标签原样保留，不做角色解释） */
+    data class CompRow(val label: String, val amount: Double?)
+
+    // 构成表里的已知标签（长名优先；广发把“本期/账单金额”拆成两行，扫描时会拼回去）
+    private val COMP_LABELS = listOf(
+        "上期账单金额", "上期应还款额", "上期应还欠款", "上期余额", "上期欠款", "上期应还款", "上期账单",
+        "上期还款金额", "上期已还款额", "本期已还金额", "已还款金额", "上期还款额", "已还款额", "还款金额",
+        "本期新增金额", "本期消费金额", "本期账单金额", "本期新增应还款", "本期消费", "新增金额",
+        "本期调整金额", "调整金额", "本期调整",
+        "循环利息", "消费利息", "现金利息", "分期利息", "利息", "违约金", "手续费",
+        "本期应还款金额", "本期应还欠款金额", "本期应还款额", "本期应还金额", "本期应还款", "账户账单金额",
+        "本期应还款总额", "本期余额", "本期欠款",
+        "最低还款金额", "最低还款额", "最低应还款额",
+        // 下面两类只占位（卡号/币种列），不进结果
+        "卡号末四位", "信用卡卡号", "账户币种", "入账货币", "卡号", "账号"
+    ).sortedByDescending { it.length }
+    private val COMP_CARD_LABELS = setOf("卡号末四位", "信用卡卡号", "卡号", "账号")
+    private val COMP_CURRENCY_LABELS = setOf("账户币种", "入账货币")
+
+    /**
+     * 解析账单金额构成表——“本期应还 = 上期账单 − 上期还款 + 本期账单 + 调整 + 利息”这类等式表。
+     * 中信等银行的邮件不带交易明细，只有这张表；按银行原样返回“标签 → 金额”，用于解释账单怎么来的。
+     * 要求：至少 3 个标签、含“上期”项、数值个数与标签数一致，且有一项对得上账单应还额——对不上就当没找到。
+     */
+    fun parseComposition(text: String, amountFull: Double?): List<CompRow> {
+        val lines = text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        val englishLine = Regex("^[A-Za-z0-9 .,()/'&\\-]+$")
+        val operatorLine = Regex("^[=+\\-−－•·]+$")
+        val currencyToken = Regex("^(?:CNY|RMB|USD|人民币|美元)$", RegexOption.IGNORE_CASE)
+        val amountToken = Regex("^(?:[￥¥＄$]|CNY|RMB)?\\s*(-?[0-9][0-9,]*\\.[0-9]{2})\\s*(?:元|[（(]存款[）)])?$")
+        val cardToken = Regex("^[0-9xX*＊\\-\\s]{8,}$")
+        val tailToken = Regex("^\\d{4}$")
+        val stripOp = Regex("^[=+\\-−]+\\s*")
+
+        // 当前行起是不是标签：单行直接命中，或 1~3 行拼起来命中（广发：“+ 消费”+“利息”）
+        fun labelAt(i: Int): Pair<String, Int>? {
+            for (take in 1..3) {
+                if (i + take > lines.size) break
+                val joined = (0 until take).joinToString("") { lines[i + it].replace(stripOp, "") }
+                if (joined in COMP_LABELS) return joined to take
+            }
+            return null
+        }
+
+        var i = 0
+        while (i < lines.size) {
+            val first = labelAt(i)
+            if (first == null) { i++; continue }
+            // 1) 标签块：标签行之间允许夹英文对照行、运算符行
+            val labels = mutableListOf<String>()
+            var k = i
+            while (k < lines.size) {
+                val lab = labelAt(k)
+                if (lab != null) { labels += lab.first; k += lab.second; continue }
+                val s = lines[k]
+                if (englishLine.matches(s) || operatorLine.matches(s)) { k++; continue }
+                break
+            }
+            // 2) 紧随其后的数值行：逐个对到标签上
+            val values = mutableListOf<Double?>()
+            var v = k
+            while (v < lines.size && values.size < labels.size) {
+                val s = lines[v]
+                val nextLabel = labels[values.size]
+                when {
+                    nextLabel in COMP_CARD_LABELS && (cardToken.matches(s) || tailToken.matches(s)) -> { values += null; v++ }
+                    nextLabel in COMP_CURRENCY_LABELS && currencyToken.matches(s) -> { values += null; v++ }
+                    cardToken.matches(s) -> break                                   // 另一张卡的数据行，不是本表的值
+                    else -> {
+                        val am = amountToken.find(s)
+                        if (am != null) { values += toAmount(am.groupValues[1]); v++ }
+                        else if (currencyToken.matches(s) || operatorLine.matches(s) ||
+                            s == "（存款）" || s == "(存款)"
+                        ) v++
+                        else break
+                    }
+                }
+            }
+            val ok = labels.size >= 3 && labels.any { it.startsWith("上期") } &&
+                values.size == labels.size &&
+                (amountFull == null || values.any { it != null && kotlin.math.abs(it - amountFull) < 0.02 })
+            if (ok) {
+                return labels.zip(values)
+                    .filter { it.first !in COMP_CARD_LABELS && it.first !in COMP_CURRENCY_LABELS }
+                    .map { CompRow(it.first, it.second) }
+            }
+            i = maxOf(k, i + 1)
+        }
+        return emptyList()
+    }
+
+    // 交易表的表头行（整行就是表头，不是正文里提到这几个字）
+    private val txHeaderLine = Regex(
+        "^(?:交易日(?:期)?|记账日(?:期)?|入账日(?:期)?|交易时间|入账时间|交易摘要|交易描述|交易说明|交易金额|" +
+            "Trans\\.?\\s*Date|Transaction(?:\\s+Date)?|Post(?:ing)?\\s*Date|" +
+            "Description(?:\\s+of\\s+Transaction)?|Trans\\s+Description|T-Date|P-Date)$",
+        RegexOption.IGNORE_CASE
+    )
+    // 交行把表头拆成单字行：“交易 / 日期 / Transaction / Date”
+    private val txHeaderSplit = setOf("交易日期", "记账日期", "入账日期", "交易说明", "交易金额", "入账金额", "卡末四位")
+
+    /**
+     * 邮件里有没有交易表。有表但一行都没解析出来 = 版式不支持（要反馈）；
+     * 没表 = 银行这封邮件本来就不给明细（中信）或本期无交易（光大/广发无欠款月）。
+     */
+    fun hasTransactionSection(text: String): Boolean {
+        val lines = text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.any { txHeaderLine.matches(it) }) return true
+        for (i in 0 until lines.size - 1) {
+            if (lines[i] + lines[i + 1] in txHeaderSplit) return true
+        }
+        return false
     }
 
     private fun safeDate(y: Int, m: Int, d: Int): LocalDate? = try {

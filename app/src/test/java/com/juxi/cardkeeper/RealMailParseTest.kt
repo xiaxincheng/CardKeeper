@@ -3,6 +3,7 @@ package com.juxi.cardkeeper
 import com.juxi.cardkeeper.mail.MailFetcher
 import com.juxi.cardkeeper.parse.BillParser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -35,9 +36,15 @@ class RealMailParseTest {
     ).filterNotNull().map(::File).firstOrNull { it.isDirectory } ?: File("../邮件样本")
     private val base0 = LocalDate.of(2026, 8, 1)
 
-    // 持卡人姓名属个人隐私，公开仓库只校验「2-4 位中文姓名」格式
+    // 2026-12 从两个邮箱新拉的一批（子目录），文件名前缀 10~19
+    private val dec = "新_2026-12/"
+
+    // 持卡人姓名属个人隐私，公开仓库只校验「2-6 位中文、允许银行打码的星号」格式
     private fun assertChineseName(holder: String?) {
-        assertTrue("持卡人应为2-4位中文，实际: $holder", holder != null && holder.matches(Regex("[\\u4e00-\\u9fa5·]{2,4}")))
+        assertTrue(
+            "持卡人应为2-6位中文（可含*），实际: $holder",
+            holder != null && holder.matches(Regex("[\\u4e00-\\u9fa5·*＊]{2,6}"))
+        )
     }
 
     private fun extractBody(name: String): String {
@@ -77,6 +84,8 @@ class RealMailParseTest {
         assertEquals(3403.70, p.amountFull!!, 0.001)
         assertEquals(170.19, p.amountMin!!, 0.001)
         assertEquals(12000.0, p.creditLimit!!, 0.001)
+        // 北京版式没有掩码卡号：尾号只出现在每笔交易金额后面，靠交易行兜底
+        assertEquals("4979", p.tail)
     }
 
     @Test
@@ -134,6 +143,21 @@ class RealMailParseTest {
     }
 
     @Test
+    fun `交行分表版式_还款表里的正数金额要补负号`() {
+        assumeTrue(has("03_交通银行白金信用卡2026年09月电子账单.eml"))
+        val p = parseFile("03_交通银行白金信用卡2026年09月电子账单.eml")
+        val txs = BillParser.parseTransactions(extractBody("03_交通银行白金信用卡2026年09月电子账单.eml"), p.billDate ?: base0)
+        // “还款、退货、费用返还明细”表：银行印的是 3000.00，方向靠表头
+        val repay = txs.first { it.memo.contains("信用卡还款") }
+        assertEquals(-3000.00, repay.amount, 0.001)
+        assertTrue(txs.first { it.memo.contains("财政预贴息") }.amount < 0)
+        // “消费、取现、其他费用明细”表：保持正数
+        assertTrue(txs.first { it.memo.contains("分期扣款") }.amount > 0)
+        assertTrue(txs.first { it.memo.contains("分期利息") }.amount > 0)
+        assertEquals(5, txs.size)
+    }
+
+    @Test
     fun `广发真实账单_列式表格与无欠款月`() {
         assumeTrue(has("04_广发信用卡_2026年09月电子账单.eml"))
         val p = parseFile("04_广发信用卡_2026年09月电子账单.eml")
@@ -143,8 +167,13 @@ class RealMailParseTest {
         assertEquals(LocalDate.of(2026, 9, 26), p.dueDate)
         assertEquals(LocalDate.of(2026, 9, 6), p.billDate)
         assertEquals(20000.0, p.creditLimit!!, 0.001)
-        // 本期“无欠款”，金额允许为空
-        assertNull(p.amountFull)
+        // 本期“无欠款”：金额按 0 处理，而不是“未识别”
+        assertEquals(0.0, p.amountFull!!, 0.001)
+        assertEquals(0.0, p.amountMin!!, 0.001)
+        // 汇总表里“最后还款日 → 人民币 → 存款 15.00”三行不得被当成一笔交易
+        val body = extractBody("04_广发信用卡_2026年09月电子账单.eml")
+        assertTrue(BillParser.parseTransactions(body, p.billDate ?: base0).isEmpty())
+        assertFalse(BillParser.hasTransactionSection(body))
     }
 
     @Test
@@ -231,5 +260,122 @@ class RealMailParseTest {
             val p = parseFile(f.name)
             assertNotNull("银行识别失败: ${f.name} -> ${p.bank}", p.bank)
         }
+    }
+
+    // ---------- 2026-12 新样本（真实发件人 + 真实版式） ----------
+
+    @Test
+    fun `兴业银行真实账单_字段与明细`() {
+        assumeTrue(has(dec + "13_兴业银行_2026年12月.eml"))
+        val p = parseFile(dec + "13_兴业银行_2026年12月.eml")
+        assertEquals("兴业银行", p.bank)
+        assertChineseName(p.holder)
+        assertEquals("7104", p.tail)
+        assertEquals(LocalDate.of(2027, 1, 2), p.dueDate)
+        assertEquals(LocalDate.of(2026, 12, 13), p.billDate)
+        assertEquals(7.71, p.amountFull!!, 0.001)
+        assertEquals(20000.0, p.creditLimit!!, 0.001)
+        val txs = BillParser.parseTransactions(extractBody(dec + "13_兴业银行_2026年12月.eml"), p.billDate!!)
+        assertEquals(4, txs.size)
+        // 还款三笔为负、年费为正
+        assertEquals(3, txs.count { it.amount < 0 })
+        assertEquals(100.00, txs.first { it.memo.contains("年费") }.amount, 0.001)
+    }
+
+    @Test
+    fun `建行十二月账单_消费为正还款为负`() {
+        assumeTrue(has(dec + "12_建设银行_2026年12月.eml"))
+        val p = parseFile(dec + "12_建设银行_2026年12月.eml")
+        val body = extractBody(dec + "12_建设银行_2026年12月.eml")
+        assertEquals(2629.42, p.amountFull!!, 0.001)
+        assertTrue(BillParser.hasTransactionSection(body))
+        val txs = BillParser.parseTransactions(body, p.billDate!!)
+        assertEquals(9, txs.size)
+        // 正文里“【应还款明细】…金额前带“-”的交易表示还款交易…”是长句，不是分表表头
+        assertEquals(8, txs.count { it.amount > 0 })
+        val repay = txs.first { it.memo.contains("约定还款") }
+        assertEquals(-3043.52, repay.amount, 0.001)
+    }
+
+    @Test
+    fun `交行十二月账单_分表正负号`() {
+        assumeTrue(has(dec + "10_交通银行_2026年12月.eml"))
+        val p = parseFile(dec + "10_交通银行_2026年12月.eml")
+        val txs = BillParser.parseTransactions(extractBody(dec + "10_交通银行_2026年12月.eml"), p.billDate!!)
+        assertEquals(-4200.00, txs.first { it.memo.contains("信用卡还款") }.amount, 0.001)
+        assertEquals(240.00, txs.first { it.memo.contains("消费") && it.memo.contains("财付通") }.amount, 0.001)
+    }
+
+    @Test
+    fun `中信真实邮件_不带交易表_靠账单构成解释`() {
+        assumeTrue(has(dec + "14_中信银行_2026年12月.eml"))
+        val p = parseFile(dec + "14_中信银行_2026年12月.eml")
+        val body = extractBody(dec + "14_中信银行_2026年12月.eml")
+        assertEquals("中信银行", p.bank)
+        assertEquals("5918", p.tail)
+        assertEquals(LocalDate.of(2027, 1, 10), p.dueDate)
+        assertEquals(405.09, p.amountFull!!, 0.001)
+        assertEquals(20.25, p.amountMin!!, 0.001)
+        // 持卡人被打码成“夏*成”
+        assertTrue(com.juxi.cardkeeper.parse.HolderNames.isMasked(p.holder!!))
+        assertTrue(BillParser.parseTransactions(body, p.billDate!!).isEmpty())
+        assertFalse("中信邮件没有交易表", BillParser.hasTransactionSection(body))
+        // 账单构成：上期 6734.19 − 已还 6750.00 + 新增 420.90 = 405.09
+        val comp = BillParser.parseComposition(body, p.amountFull).associate { it.label to it.amount }
+        assertEquals(6734.19, comp["上期应还款额"]!!, 0.001)
+        assertEquals(6750.00, comp["上期已还款额"]!!, 0.001)
+        assertEquals(420.90, comp["本期新增金额"]!!, 0.001)
+        assertEquals(405.09, comp["账户账单金额"]!!, 0.001)
+    }
+
+    @Test
+    fun `华夏真实邮件_上期未还加利息`() {
+        assumeTrue(has(dec + "16_华夏银行_2026年12月.eml"))
+        val p = parseFile(dec + "16_华夏银行_2026年12月.eml")
+        val body = extractBody(dec + "16_华夏银行_2026年12月.eml")
+        assertEquals("华夏银行", p.bank)
+        assertEquals("3531", p.tail)
+        assertEquals(7926.44, p.amountFull!!, 0.001)
+        assertEquals(6609.45, p.amountMin!!, 0.001)
+        // 本期只有一笔利息；7926 的大头是上期没还的 7824.34
+        val txs = BillParser.parseTransactions(body, p.billDate!!)
+        assertEquals(1, txs.size)
+        assertEquals(102.10, txs[0].amount, 0.001)
+        val comp = BillParser.parseComposition(body, p.amountFull).associate { it.label to it.amount }
+        assertEquals(7824.34, comp["上期账单金额"]!!, 0.001)
+        assertEquals(0.0, comp["本期已还金额"]!!, 0.001)
+        assertEquals(102.10, comp["循环利息"]!!, 0.001)
+    }
+
+    @Test
+    fun `光大十二月无欠款月_无交易表无构成`() {
+        assumeTrue(has(dec + "17_光大_2026年12月_a.eml"))
+        val p = parseFile(dec + "17_光大_2026年12月_a.eml")
+        val body = extractBody(dec + "17_光大_2026年12月_a.eml")
+        assertEquals("光大银行", p.bank)
+        assertEquals(0.0, p.amountFull!!, 0.001)
+        assertTrue(BillParser.parseTransactions(body, p.billDate!!).isEmpty())
+        assertFalse(BillParser.hasTransactionSection(body))
+        assertTrue(BillParser.parseComposition(body, p.amountFull).isEmpty())
+    }
+
+    @Test
+    fun `广发十二月无欠款_不产生假交易`() {
+        assumeTrue(has(dec + "11_广发_2026年12月.eml"))
+        val p = parseFile(dec + "11_广发_2026年12月.eml")
+        val body = extractBody(dec + "11_广发_2026年12月.eml")
+        assertEquals("广发银行", p.bank)
+        assertEquals(0.0, p.amountFull!!, 0.001)
+        assertTrue(p.problems.none { it.contains("应还金额") })
+        assertTrue(BillParser.parseTransactions(body, p.billDate!!).isEmpty())
+    }
+
+    @Test
+    fun `银行营销邮件_不生成账单`() {
+        assumeTrue(has(dec + "19_光大营销邮件.eml"))
+        val p = parseFile(dec + "19_光大营销邮件.eml")
+        assertEquals("光大银行", p.bank)
+        assertNull("营销邮件不应有还款日", p.dueDate)
+        assertNull(p.amountFull)
     }
 }

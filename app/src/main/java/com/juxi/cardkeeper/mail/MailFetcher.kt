@@ -1,6 +1,7 @@
 package com.juxi.cardkeeper.mail
 
 import com.juxi.cardkeeper.data.MailboxEntity
+import com.juxi.cardkeeper.parse.Banks
 import com.sun.mail.imap.IMAPFolder
 import java.io.IOException
 import java.util.Date
@@ -18,6 +19,10 @@ import javax.mail.search.ReceivedDateTerm
 object MailFetcher {
 
     private val KEYWORDS = listOf("账单", "对账单", "还款", "信用卡", "月结单", "statement", "bill")
+    // 标题里带这些词的，即使发件域名不认识也解析（防漏掉没收录的银行）
+    private val BILL_WORDS = listOf("账单", "对账单", "月结单", "月結單")
+    // 账单正文上限。交易表在邮件后半段，之前 1.2 万字的上限会把长账单的交易表整段截掉
+    private const val MAX_BODY_CHARS = 200_000
 
     data class RawMail(
         val fromAddress: String?,
@@ -76,6 +81,12 @@ object MailFetcher {
                 val from = m.from?.firstOrNull() as? InternetAddress
                 val hay = subject + " " + (from?.personal ?: "") + " " + (from?.address ?: "")
                 if (KEYWORDS.none { hay.contains(it, ignoreCase = true) }) continue
+                // 外贸邮件里的提单（bill of lading）、对账单也会撞上关键词：
+                // 发件人和标题里看不出银行的，不值得下载正文来解析
+                val looksLikeBank = Banks.fromAddress(from?.address) != null ||
+                    Banks.fromText(subject) != null || Banks.fromText(from?.personal) != null ||
+                    BILL_WORDS.any { subject.contains(it) }
+                if (!looksLikeBank) continue
                 val body = try { extractText(m) } catch (_: Exception) { "" }
                 val pdfTexts = try {
                     collectPdfBytes(m).mapNotNull { PdfExtractor.extract(it, pdfPasswords) }
@@ -89,7 +100,7 @@ object MailFetcher {
                         fromPersonal = from?.personal,
                         subject = subject,
                         sentDate = m.sentDate?.time ?: System.currentTimeMillis(),
-                        bodyText = combined.take(12000),
+                        bodyText = combined.take(MAX_BODY_CHARS),
                         hadPdf = pdfTexts.isNotEmpty()
                     )
                 )

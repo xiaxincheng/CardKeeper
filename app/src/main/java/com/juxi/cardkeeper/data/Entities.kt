@@ -27,6 +27,8 @@ data class CardEntity(
     val creditLimit: Double? = null,
     val source: String, // EMAIL / SMS / 手动
     val lastNotifiedDue: Long? = null,
+    /** 交易明细解析状态：ok=已解析；none=邮件没有交易表（本期无交易或银行不给明细）；fail=有表但没解析出来 */
+    val txState: String? = null,
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -86,5 +88,12 @@ data class TransactionEntity(
     val dueEpochDay: Long,
     val txEpochDay: Long?,
     val memo: String,
-    val amount: Double
-)
+    val amount: Double,
+    /** tx=交易明细；comp=账单构成行（上期账单/本期还款/本期新增…），银行邮件不带明细时用它解释账单 */
+    @ColumnInfo(defaultValue = "tx") val kind: String = "tx"
+) {
+    companion object {
+        const val KIND_TX = "tx"
+        const val KIND_COMP = "comp"
+    }
+}

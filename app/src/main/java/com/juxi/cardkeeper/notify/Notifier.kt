@@ -52,9 +52,10 @@ object Notifier {
         val intent = PendingIntent.getActivity(
             context,
             card.id.toInt(),
-            Intent(context, MainActivity::class.java).setFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            ),
+            // 带上卡片 id：点通知直接打开这张卡的详情页
+            Intent(context, MainActivity::class.java)
+                .putExtra(MainActivity.EXTRA_CARD_ID, card.id)
+                .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 

@@ -12,7 +12,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CardEntity::class, MailboxEntity::class, ParseLogEntity::class,
         IgnoredCardEntity::class, RepaymentEntity::class, TransactionEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -75,13 +75,21 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        // v5 → v6：账单的明细解析状态 + 交易表的行类型（交易/账单构成行）
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `cards` ADD COLUMN `txState` TEXT")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `kind` TEXT NOT NULL DEFAULT 'tx'")
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "cardkeeper.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { instance = it }
             }
     }
 }

@@ -34,6 +34,14 @@ interface CardDao {
     @Query("DELETE FROM cards WHERE dueEpochDay IS NOT NULL AND dueEpochDay < :cutoffEpochDay")
     suspend fun deleteOlderThan(cutoffEpochDay: Long)
 
+    /** 短信 reminders 过期即失效：短信来源的账单过了 45 天就清掉（邮件账单保留作往期记录） */
+    @Query("DELETE FROM cards WHERE source = 'SMS' AND dueEpochDay IS NOT NULL AND dueEpochDay < :cutoffEpochDay")
+    suspend fun deleteStaleSms(cutoffEpochDay: Long)
+
+    /** 已知的完整持卡人姓名（用来还原“夏*成”这种打码姓名） */
+    @Query("SELECT DISTINCT holder FROM cards WHERE holder != ''")
+    suspend fun distinctHolders(): List<String>
+
     @Query("SELECT * FROM cards WHERE bank = :bank AND tail = :tail ORDER BY dueEpochDay DESC")
     fun observeFor(bank: String, tail: String): Flow<List<CardEntity>>
 
@@ -69,6 +77,10 @@ interface ParseLogDao {
 
     @Query("DELETE FROM parse_logs")
     suspend fun clear()
+
+    /** 每次同步都会写日志，只留最近 30 天 */
+    @Query("DELETE FROM parse_logs WHERE time < :cutoffTime")
+    suspend fun deleteOlderThan(cutoffTime: Long)
 }
 
 @Dao
@@ -96,6 +108,9 @@ interface RepaymentDao {
 
     @Query("DELETE FROM repayments WHERE id = :id")
     suspend fun delete(id: Long)
+
+    @Query("DELETE FROM repayments WHERE dueEpochDay < :cutoffEpochDay")
+    suspend fun deleteOlderThan(cutoffEpochDay: Long)
 }
 
 @Dao
@@ -106,6 +121,15 @@ interface TransactionDao {
     @Query("DELETE FROM transactions WHERE bank = :bank AND tail = :tail AND dueEpochDay = :dueEpochDay")
     suspend fun deleteForBill(bank: String, tail: String, dueEpochDay: Long)
 
-    @Query("SELECT * FROM transactions WHERE bank = :bank AND tail = :tail AND dueEpochDay = :dueEpochDay ORDER BY txEpochDay ASC")
+    @Query("DELETE FROM transactions WHERE dueEpochDay < :cutoffEpochDay")
+    suspend fun deleteOlderThan(cutoffEpochDay: Long)
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE bank = :bank AND tail = :tail AND dueEpochDay = :dueEpochDay AND kind = :kind")
+    suspend fun countForBill(bank: String, tail: String, dueEpochDay: Long, kind: String): Int
+
+    @Query(
+        "SELECT * FROM transactions WHERE bank = :bank AND tail = :tail AND dueEpochDay = :dueEpochDay " +
+            "ORDER BY (txEpochDay IS NULL), txEpochDay ASC, id ASC"
+    )
     fun observeFor(bank: String, tail: String, dueEpochDay: Long): Flow<List<TransactionEntity>>
 }

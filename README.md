@@ -19,6 +19,7 @@
 - [下载与安装 / Download and install](#下载与安装--download-and-install)
 - [项目简介 / Introduction](#项目简介--introduction)
 - [功能 / Features](#功能--features)
+- [更新日志 / Changelog](#更新日志--changelog)
 - [隐私与权限 / Privacy and permissions](#隐私与权限--privacy-and-permissions)
 - [使用建议 / Usage notes](#使用建议--usage-notes)
 - [技术栈 / Tech stack](#技术栈--tech-stack)
@@ -35,6 +36,8 @@
 3. 在 Android 手机上点击 APK。系统可能提示“允许安装未知应用”，请对浏览器、文件管理器或 GitHub 客户端授予权限。
 4. 安装完成后启动 CardKeeper，添加邮箱 IMAP 授权码即可开始同步账单。
 5. 建议安装后打开一次 App，让 Android 注册每日后台同步和提醒任务。
+
+> 源码已更新到 `1.1`（见[更新日志](#更新日志--changelog)）。Releases 页面上的安装包目前仍是 `1.0`，`1.1` 安装包会随后上传；也可以按[从源码构建](#从源码构建--build-from-source)自行编译。
 
 当前发布包信息：
 
@@ -55,6 +58,8 @@
 3. Tap the APK on your Android phone. Android may ask you to allow “Install unknown apps” for the browser, file manager, or GitHub client you used.
 4. Launch CardKeeper and add an IMAP authorization code to start synchronizing statements.
 5. Opening the app once after installation helps Android register the daily background synchronization and reminder work.
+
+> The source code is now at `1.1` (see the [Changelog](#更新日志--changelog)). The downloadable APK on the Releases page is still `1.0`; the `1.1` build will be uploaded later, or you can [build it from source](#从源码构建--build-from-source).
 
 Current release:
 
@@ -92,6 +97,9 @@ The core principle is: **statements, mail authorization codes, repayment records
 - **还款管理**：支持记录部分还款、还清全额、还最低；还款记录可撤销；已还清的卡片自动沉底，不再打扰。
 - **排行页**：按免息期长度、信用额度等维度查看卡片。
 - **历史记录**：查看每张卡的历史账单、本期交易和还款记录。
+- **交易明细与账单构成**：解析本期逐笔交易，还款、退款显示为负数；银行邮件不带明细时（例如中信），改为显示账单金额的构成（上期应还 − 本期还款 + 本期新增 = 本期应还），本期没有交易时也会明确说明。
+- **符合习惯的导航**：子页面按返回键回到首页，首页再按一次退出；点还款提醒通知直接打开对应卡片。
+- **即时同步**：点「同步邮件账单」立即执行并显示结果（命中多少封、识别多少张）；打开 App 时自动同步超过 6 小时未更新的账单。
 - **弃用卡片**：删除卡片时可标记为已弃用，以后再收到该卡账单会自动跳过。
 - **自动提醒**：还款日前 N 天每天提醒，默认提前 3 天；WorkManager 每日 9 点后台同步，打开 App 时也会立即检查。
 - **本地安全存储**：邮箱授权码使用 AndroidKeyStore AES-256-GCM 加密；网络连接强制 TLS 证书校验；应用禁用明文流量和系统备份。
@@ -105,10 +113,38 @@ The core principle is: **statements, mail authorization codes, repayment records
 - **Repayment management**: record partial payments, full payments, or minimum payments; undo is supported. Fully paid cards sink to the bottom and stop generating noisy reminders.
 - **Rankings**: compare cards by interest-free period, credit limit, and other dimensions.
 - **History**: review historical statements, current-period transactions, and repayments for each card.
+- **Transactions and statement breakdown**: parses per-transaction details, showing repayments and refunds as negative amounts. When a bank's email omits the detail (for example CITIC), the app shows the statement breakdown instead (previous balance − payments + new charges = current balance), and states clearly when a period has no transactions.
+- **Conventional navigation**: Back returns from a sub-screen to the home screen; press Back again on the home screen to exit. Tapping a reminder opens that card directly.
+- **Instant sync**: tapping "Sync mail statements" runs immediately and reports how many mails matched and how many statements were recognized; opening the app syncs automatically if the data is more than 6 hours old.
 - **Retired cards**: mark a deleted card as retired so future statements for it are skipped automatically.
 - **Automatic reminders**: daily reminders N days before the due date, defaulting to 3 days. WorkManager schedules daily background synchronization around 09:00, and opening the app triggers an immediate check.
 - **Secure local storage**: mail authorization codes are encrypted with AndroidKeyStore AES-256-GCM. Network connections use strict TLS certificate verification; cleartext traffic and system backups are disabled.
 - **Transparent open source**: the source code is public. Security review, reproducible builds, issue reports, and improvements are welcome.
+
+## 更新日志 / Changelog
+
+### 1.1（`versionCode 2`）
+
+- 交易明细：修复部分银行还款被记成消费（交行分表版式）、汇总表被误当成交易（广发）、卡号尾号识别不到（北京）等问题；带星号的打码持卡人可按已知姓名还原。
+- 银行邮件不带交易明细时显示「账单构成」；区分「本期无交易」和「版式暂未适配」，不再统一显示"未解析到"。
+- 导航：子页面返回键回首页，首页再按一次退出；点提醒通知直达对应卡片；页面状态在转屏后保留。
+- 同步按钮改为立即执行并显示结果；长账单不再被 1.2 万字上限截断；非银行的邮件不再被拉取解析。
+- 历史账单保留 400 天（原为 45 天），日志保留 30 天。
+- 测试扩充到 45 个，覆盖 9 家银行的真实账单版式。
+
+### 1.0（`versionCode 1`）
+
+- 首个版本：多邮箱 IMAP 同步、账单解析、还款记录、提醒、排行、历史账单与交易明细。
+
+### English
+
+- Transactions: fixed repayments being recorded as purchases on banks that split repayments and purchases into separate tables (Bank of Communications), summary tables being mistaken for transactions (CGB), and missing card suffixes (Bank of Beijing). Masked cardholder names such as "张*明" are resolved against known names.
+- When a bank's email omits transaction details, the statement breakdown is shown instead. "No transactions this period" is now distinguished from "layout not yet supported" instead of a generic "not parsed" message.
+- Navigation: Back returns from sub-screens to the home screen; press Back again on the home screen to exit. Tapping a reminder opens that card. Screen state survives rotation.
+- The sync button now runs immediately and reports its result. Long statements are no longer truncated at 12,000 characters. Non-bank mail is no longer fetched for parsing.
+- Historical statements are kept for 400 days (previously 45); logs for 30 days.
+- The test suite now has 45 tests covering real statement layouts from 9 banks.
+
 
 ## 隐私与权限 / Privacy and permissions
 

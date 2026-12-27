@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.juxi.cardkeeper.AppViewModel
 import com.juxi.cardkeeper.data.CardEntity
+import com.juxi.cardkeeper.data.TransactionEntity
+import com.juxi.cardkeeper.mail.MailSync
 import com.juxi.cardkeeper.ui.theme.LedgerColors
 import com.juxi.cardkeeper.ui.theme.TabularNumbers
 import java.time.LocalDate
@@ -218,35 +220,59 @@ fun DetailScreen(vm: AppViewModel, cardId: Long, onBack: () -> Unit) {
             )
             Spacer(Modifier.height(12.dp))
 
-            // 本期交易明细
-            Text("本期交易（${transactions.size} 笔）", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            if (transactions.isEmpty()) {
-                Text(
-                    "此账单未解析到交易明细",
-                    fontSize = 12.sp, color = LedgerColors.TextDim,
-                    modifier = Modifier.padding(vertical = 6.dp)
-                )
-            } else {
-                transactions.forEach { t ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(t.memo, fontSize = 13.sp, maxLines = 1)
-                            Text(
-                                t.txEpochDay?.let(LocalDate::ofEpochDay)
+            // 本期交易明细：按解析状态分四种情况说清楚，不笼统写“未解析到”
+            val txRows = transactions.filter { it.kind == TransactionEntity.KIND_TX }
+            val compRows = transactions.filter { it.kind == TransactionEntity.KIND_COMP }
+            val compReduction = remember { Regex("还款|已还|返还|退款|退货") }
+            if (card.source != "手动") {
+                when {
+                    txRows.isNotEmpty() -> {
+                        Text("本期交易（${txRows.size} 笔）", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        txRows.forEach { t ->
+                            LedgerLine(
+                                title = t.memo,
+                                sub = t.txEpochDay?.let(LocalDate::ofEpochDay)
                                     ?.let { "${it.monthValue}月${it.dayOfMonth}日" } ?: "—",
-                                fontSize = 11.sp, color = LedgerColors.TextDim
+                                amount = fmtAmountSigned(t.amount),
+                                negative = t.amount < 0
                             )
                         }
+                    }
+                    compRows.isNotEmpty() -> {
+                        Text("账单构成", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Text(
-                            fmtAmountSigned(t.amount),
-                            style = TabularNumbers.copy(fontSize = 13.sp),
-                            color = if (t.amount < 0) LedgerColors.Brass else androidx.compose.ui.graphics.Color.Unspecified
+                            "银行邮件没有附交易明细，以下是账单金额的构成",
+                            fontSize = 12.sp, color = LedgerColors.TextDim,
+                            modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+                        )
+                        compRows.forEach { r ->
+                            // “已还款/返还”在等式里是减项，按负数显示，读起来就是 上期 − 还款 + 新增 = 本期
+                            val isReduction = r.amount < 0 || compReduction.containsMatchIn(r.memo)
+                            LedgerLine(
+                                title = r.memo,
+                                sub = "账单构成",
+                                amount = "¥%,.2f".format(kotlin.math.abs(r.amount)),
+                                negative = isReduction
+                            )
+                        }
+                    }
+                    card.txState == MailSync.TX_NONE && card.source != "SMS" -> {
+                        Text("本期交易", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "本期账单没有交易记录",
+                            fontSize = 12.sp, color = LedgerColors.TextDim,
+                            modifier = Modifier.padding(vertical = 6.dp)
                         )
                     }
-                    HorizontalDivider(color = LedgerColors.Hairline, thickness = 0.5.dp)
+                    card.txState == MailSync.TX_FAIL -> {
+                        Text("本期交易", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "这封账单带有交易明细，但此银行的版式还没适配。到「日志」页点「复制诊断」发给开发者即可。",
+                            fontSize = 12.sp, color = LedgerColors.TextDim,
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        )
+                    }
+                    // 短信来源的卡片没有明细可显示
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -321,6 +347,26 @@ private fun InfoRow(label: String, value: String) {
         Text(label, fontSize = 13.sp, color = LedgerColors.TextDim, modifier = Modifier.weight(1f))
         Text(value, fontSize = 13.sp)
     }
+}
+
+/** 明细行：左侧摘要 + 小字日期，右侧金额；负数（还款/退款）用黄铜色 */
+@Composable
+private fun LedgerLine(title: String, sub: String, amount: String, negative: Boolean) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 13.sp, maxLines = 1)
+            Text(sub, fontSize = 11.sp, color = LedgerColors.TextDim)
+        }
+        Text(
+            amount,
+            style = TabularNumbers.copy(fontSize = 13.sp),
+            color = if (negative) LedgerColors.Brass else MaterialTheme.colorScheme.onSurface
+        )
+    }
+    HorizontalDivider(color = LedgerColors.Hairline, thickness = 0.5.dp)
 }
 
 private fun fmtAmountSigned(v: Double): String =

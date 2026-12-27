@@ -10,6 +10,7 @@ import com.juxi.cardkeeper.data.IgnoredCardEntity
 import com.juxi.cardkeeper.data.MailboxEntity
 import com.juxi.cardkeeper.data.ParseLogEntity
 import com.juxi.cardkeeper.data.RepaymentEntity
+import com.juxi.cardkeeper.mail.MailSync
 import com.juxi.cardkeeper.notify.Notifier
 import com.juxi.cardkeeper.notify.WorkScheduler
 import com.juxi.cardkeeper.security.CryptoBox
@@ -77,7 +78,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (boxes.isNotEmpty()) {
                 val latest = boxes.maxOf { it.lastSyncAt }
                 if (System.currentTimeMillis() - latest > 6 * 3600_000L) {
-                    WorkScheduler.syncAndRemind(context)
+                    // 打开 App 就把账单拉到最新；静默执行，出错会记在「日志」里
+                    runCatching { MailSync.runOnce(context) }
+                    WorkScheduler.remindNow(context)
                 }
             }
         }
@@ -99,8 +102,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     port = port
                 )
             )
-            WorkScheduler.syncAndRemind(getApplication())
-            snack.value = "邮箱已保存，正在后台同步，稍后看「日志」"
+            // 立刻同步一次，结果直接弹出来（不等系统调度器）
+            val s = MailSync.runOnce(getApplication())
+            WorkScheduler.remindNow(getApplication())
+            snack.value = syncMessage(s, "邮箱已保存。")
         }
     }
 
@@ -108,14 +113,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { db.mailboxDao().delete(id) }
     }
 
+    /** 手动同步：App 在前台时自己执行，转圈等结果，不经过系统后台调度 */
     fun syncNow() {
         viewModelScope.launch {
             if (db.mailboxDao().getAll().isEmpty()) {
                 snack.value = "请先在「邮箱」页面添加邮箱"
                 return@launch
             }
-            WorkScheduler.syncAndRemind(getApplication())
-            snack.value = "已开始同步，结果稍后在「日志」查看"
+            busy.value = true
+            val s = withContext(Dispatchers.IO) { MailSync.runOnce(getApplication()) }
+            busy.value = false
+            WorkScheduler.remindNow(getApplication())
+            snack.value = syncMessage(s, "")
+        }
+    }
+
+    private fun syncMessage(s: MailSync.Summary, prefix: String): String = buildString {
+        append(prefix)
+        append("同步完成：命中银行邮件 ${s.mails} 封，识别账单 ${s.bills} 张")
+        if (s.errors.isNotEmpty()) {
+            append("；有邮箱出错——")
+            append(s.errors.joinToString("；", transform = { it.take(60) }))
+        } else if (s.bills == 0 && s.mails == 0) {
+            append("（近两个月没有新的账单邮件）")
         }
     }
 

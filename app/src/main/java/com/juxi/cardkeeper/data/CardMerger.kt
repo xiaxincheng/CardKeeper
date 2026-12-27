@@ -25,6 +25,7 @@ object CardMerger {
                 amountFull = incoming.amountFull ?: existing.amountFull,
                 amountMin = incoming.amountMin ?: existing.amountMin,
                 creditLimit = incoming.creditLimit ?: existing.creditLimit,
+                txState = incoming.txState ?: existing.txState,
                 source = mergedSource,
                 updatedAt = System.currentTimeMillis()
             )
